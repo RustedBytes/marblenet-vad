@@ -1,29 +1,65 @@
-//! Rust port of NeMo's VAD post-processing (`marblenet/postprocessing.py` from
-//! `speech-uk/vad-marblenet`).
+//! Turning frame probabilities into speech segments: a Rust port of NeMo's VAD
+//! post-processing (`marblenet/postprocessing.py` from `speech-uk/vad-marblenet`).
 
 use serde::{Deserialize, Serialize};
 
-/// Duration NeMo adds to every segment when writing the RTTM table (10 ms).
+/// Duration in seconds (10 ms) that [`speech_segments`] adds to every segment's length,
+/// reproducing how NeMo writes its RTTM segment table.
 pub const UNIT_FRAME_LEN: f32 = 0.01;
 
-/// Post-processing thresholds and durations.
+/// Settings that control how [`speech_segments`] turns probabilities into segments.
 ///
-/// [`Default::default()`] matches the defaults used by the `speech-uk/vad-marblenet` Space.
+/// [`Default::default()`] matches the reference Python implementation
+/// (`speech-uk/vad-marblenet`):
+///
+/// | Field | Default | Raise it to... |
+/// |---|---|---|
+/// | [`onset`](Self::onset) | `0.3` | require more confidence before speech starts |
+/// | [`offset`](Self::offset) | `0.3` | end speech sooner when confidence drops |
+/// | [`pad_onset`](Self::pad_onset) | `0.2` s | keep more audio before each segment |
+/// | [`pad_offset`](Self::pad_offset) | `0.2` s | keep more audio after each segment |
+/// | [`min_duration_on`](Self::min_duration_on) | `0.2` s | drop longer short blips |
+/// | [`min_duration_off`](Self::min_duration_off) | `0.3` s | bridge longer pauses |
+/// | [`filter_speech_first`](Self::filter_speech_first) | `true` | (see field docs) |
+///
+/// Setting `offset` below `onset` gives hysteresis: speech starts only above `onset`
+/// but continues until the probability falls below `offset`, which avoids flicker
+/// around a single threshold.
+///
+/// The struct is `#[non_exhaustive]` so fields can be added without breaking changes:
+/// start from [`Default::default()`] and adjust it with the `with_*` methods or by
+/// assigning fields.
+///
+/// ```
+/// use marblenet_vad::PostprocessingConfig;
+///
+/// let cfg = PostprocessingConfig::default()
+///     .with_thresholds(0.5, 0.4)
+///     .with_min_durations(0.25, 0.1);
+/// assert_eq!(cfg.onset, 0.5);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PostprocessingConfig {
-    /// Onset probability threshold for starting a speech segment.
+    /// A segment starts at the first frame whose probability is strictly above this.
     pub onset: f32,
-    /// Offset probability threshold for ending a speech segment.
+    /// An ongoing segment ends at the first frame whose probability is strictly below
+    /// this. Usually equal to or lower than [`onset`](Self::onset).
     pub offset: f32,
-    /// Padding (seconds) added before each speech segment.
+    /// Seconds added before each segment's start (never before 0). Overlapping padded
+    /// segments are merged.
     pub pad_onset: f64,
-    /// Padding (seconds) added after each speech segment.
+    /// Seconds added after each segment's end. Overlapping padded segments are merged.
     pub pad_offset: f64,
-    /// Minimum speech segment duration (seconds); shorter segments are dropped.
+    /// Segments shorter than this many seconds (after padding) are dropped. `0` keeps all.
     pub min_duration_on: f64,
-    /// Minimum non-speech gap duration (seconds); shorter gaps are filled/merged.
+    /// Pauses between segments shorter than this many seconds are filled, merging the
+    /// neighbouring segments. `0` keeps all pauses.
     pub min_duration_off: f64,
-    /// If `true`, drop short speech segments before filling short non-speech gaps.
+    /// Order of the two duration filters. If `true`, short segments are dropped first and
+    /// short pauses are filled afterwards, so a blip cannot bridge two segments. If
+    /// `false`, pauses are filled first, so nearby blips can merge into a segment long
+    /// enough to survive.
     pub filter_speech_first: bool,
 }
 
@@ -41,16 +77,57 @@ impl Default for PostprocessingConfig {
     }
 }
 
-/// Detected speech interval in seconds.
+impl PostprocessingConfig {
+    /// Sets the [`onset`](Self::onset) and [`offset`](Self::offset) probability thresholds.
+    #[must_use]
+    pub const fn with_thresholds(mut self, onset: f32, offset: f32) -> Self {
+        self.onset = onset;
+        self.offset = offset;
+        self
+    }
+
+    /// Sets [`pad_onset`](Self::pad_onset) and [`pad_offset`](Self::pad_offset), in seconds.
+    #[must_use]
+    pub const fn with_padding(mut self, pad_onset: f64, pad_offset: f64) -> Self {
+        self.pad_onset = pad_onset;
+        self.pad_offset = pad_offset;
+        self
+    }
+
+    /// Sets [`min_duration_on`](Self::min_duration_on) and
+    /// [`min_duration_off`](Self::min_duration_off), in seconds.
+    #[must_use]
+    pub const fn with_min_durations(mut self, min_duration_on: f64, min_duration_off: f64) -> Self {
+        self.min_duration_on = min_duration_on;
+        self.min_duration_off = min_duration_off;
+        self
+    }
+
+    /// Sets [`filter_speech_first`](Self::filter_speech_first).
+    #[must_use]
+    pub const fn with_filter_speech_first(mut self, filter_speech_first: bool) -> Self {
+        self.filter_speech_first = filter_speech_first;
+        self
+    }
+}
+
+/// A detected stretch of speech, in seconds from the start of the audio.
+///
+/// Produced by [`speech_segments`]. Times are rounded to 4 decimal places, matching the
+/// reference implementation's RTTM output.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SpeechSegment {
+    /// Segment start, in seconds from the beginning of the audio.
     pub start: f64,
+    /// Segment end, in seconds (`start + duration`).
     pub end: f64,
+    /// Segment length, in seconds.
     pub duration: f64,
 }
 
 /// Merge overlapping or touching `[start, end]` segments.
-pub fn merge_overlap_segments(mut segments: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+pub(crate) fn merge_overlap_segments(mut segments: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
     if segments.len() < 2 {
         return segments;
     }
@@ -94,7 +171,30 @@ fn remove_segments(original: Vec<[f32; 2]>, to_remove: &[[f32; 2]]) -> Vec<[f32;
         .collect()
 }
 
-/// Hysteresis thresholding of frame probabilities into merged `[start, end]` segments.
+/// First step of [`speech_segments`]: turns frame probabilities into raw `[start, end]`
+/// segments in seconds, using hysteresis thresholds and padding.
+///
+/// - `probs`: probability per frame, e.g. from [`MarbleNetVad::frame_probs`](crate::MarbleNetVad::frame_probs).
+/// - `frame_length_in_sec`: duration of one frame ([`FRAME_LENGTH_IN_SEC`](crate::FRAME_LENGTH_IN_SEC)).
+/// - `onset`, `offset`, `pad_onset`, `pad_offset`: as in [`PostprocessingConfig`].
+///
+/// A segment starts at the first frame above `onset` and ends at the first later frame
+/// below `offset` (or at the last frame). Padding is then applied and overlapping
+/// segments are merged. The result is sorted by start time.
+///
+/// Most users should call [`speech_segments`]; use this to build a custom pipeline.
+///
+/// # Example
+///
+/// ```
+/// use marblenet_vad::binarization;
+///
+/// let probs = [0.1, 0.9, 0.9, 0.1, 0.1];
+/// let segments = binarization(&probs, 0.02, 0.5, 0.5, 0.0, 0.0);
+/// assert_eq!(segments.len(), 1);
+/// let [start, end] = segments[0];
+/// assert!((start - 0.02).abs() < 1e-6 && (end - 0.06).abs() < 1e-6);
+/// ```
 pub fn binarization(
     probs: &[f32],
     frame_length_in_sec: f64,
@@ -135,7 +235,24 @@ pub fn binarization(
     merge_overlap_segments(segments)
 }
 
-/// Remove short speech segments and fill short non-speech gaps.
+/// Second step of [`speech_segments`]: drops segments shorter than `min_duration_on`
+/// seconds and fills pauses shorter than `min_duration_off` seconds.
+///
+/// `segments` are `[start, end]` pairs in seconds, as returned by [`binarization`]. A
+/// duration of `0.0` disables that filter. `filter_speech_first` sets the order, as
+/// described in [`PostprocessingConfig::filter_speech_first`]. The result is sorted by
+/// start time.
+///
+/// # Example
+///
+/// ```
+/// use marblenet_vad::filtering;
+///
+/// // Two segments with a 0.1 s pause, plus a 0.05 s blip.
+/// let segments = vec![[0.0, 1.0], [1.1, 2.0], [3.0, 3.05]];
+/// let filtered = filtering(segments, 0.2, 0.3, true);
+/// assert_eq!(filtered, vec![[0.0, 2.0]]);
+/// ```
 pub fn filtering(
     mut segments: Vec<[f32; 2]>,
     min_duration_on: f64,
@@ -174,10 +291,37 @@ pub fn filtering(
     segments
 }
 
-/// Convert frame probabilities into [`SpeechSegment`]s in seconds.
+/// Turns frame probabilities into speech segments in seconds.
 ///
-/// Mirrors `marblenet.postprocessing.speech_segments` (NeMo `generate_vad_segment_table`
-/// + RTTM round-trip, extending each segment by [`UNIT_FRAME_LEN`] and rounding to 4 decimals).
+/// This is the usual last step after [`MarbleNetVad::frame_probs`](crate::MarbleNetVad::frame_probs):
+///
+/// 1. [`binarization`]: thresholds with `cfg.onset` / `cfg.offset` and adds padding.
+/// 2. [`filtering`]: drops short segments and fills short pauses.
+/// 3. Each segment is lengthened by [`UNIT_FRAME_LEN`] (10 ms) and its times are rounded
+///    to 4 decimal places.
+///
+/// The result is sorted by start time and segments do not overlap. It matches
+/// `marblenet.postprocessing.speech_segments` from the reference Python implementation,
+/// which in turn reproduces NeMo's `generate_vad_segment_table` and RTTM output.
+///
+/// Pass [`FRAME_LENGTH_IN_SEC`](crate::FRAME_LENGTH_IN_SEC) as `frame_length_in_sec` for
+/// probabilities from this crate's models.
+///
+/// # Example
+///
+/// ```
+/// use marblenet_vad::{speech_segments, PostprocessingConfig, FRAME_LENGTH_IN_SEC};
+///
+/// // 0.4 s of speech between two silent stretches.
+/// let mut probs = vec![0.05_f32; 50];
+/// probs[10..30].fill(0.95);
+///
+/// let cfg = PostprocessingConfig::default().with_padding(0.0, 0.0);
+/// let segments = speech_segments(&probs, FRAME_LENGTH_IN_SEC, &cfg);
+/// assert_eq!(segments.len(), 1);
+/// assert!((segments[0].start - 0.2).abs() < 1e-9);
+/// assert!((segments[0].duration - 0.41).abs() < 1e-9); // 0.4 s + 10 ms
+/// ```
 pub fn speech_segments(
     probs: &[f32],
     frame_length_in_sec: f64,

@@ -1,11 +1,25 @@
 [package]
 name = "marblenet-vad"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 description = "Pure-Rust ndarray inference for NVIDIA/speech-uk Frame VAD MarbleNet v2.0 (.npz NumPy weights)"
-license = "MIT OR Apache-2.0"
+license = "(MIT OR Apache-2.0) AND LicenseRef-NVIDIA-Open-Model-License"
+repository = "https://github.com/RustedBytes/marblenet-vad"
+documentation = "https://docs.rs/marblenet-vad"
+readme = "README.md"
 keywords = ["vad", "marblenet", "audio", "ndarray", "speech"]
 categories = ["multimedia::audio", "science"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = ["bundled-model"]
+# Embeds the speech-uk/frame-vad-marblenet-v2.0-ft-uk-ru-en weights (~373 KB, NVIDIA Open
+# Model License, see models/NOTICE) and enables `MarbleNetVad::bundled()` / `Default`.
+# Disable with `default-features = false` when loading your own weights.
+bundled-model = []
 
 [dependencies]
 ndarray = "0.16"

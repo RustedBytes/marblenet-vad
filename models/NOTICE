@@ -1,0 +1,18 @@
+Licensed by NVIDIA Corporation under the NVIDIA Open Model License
+
+This directory contains frame_vad_marblenet_v2.0_ft_uk_ru_en.npz, the NumPy
+export of speech-uk/frame-vad-marblenet-v2.0-ft-uk-ru-en:
+  https://huggingface.co/speech-uk/frame-vad-marblenet-v2.0-ft-uk-ru-en
+  (Hugging Face revision fe09b34ffcac81af9cdcddd03cc934cf8c65f34e,
+   SHA-256 793ebfbd865e72832a99ac9fd42fc4a294db1723848401bb388f59340c97df5b)
+
+It is a fine-tune of nvidia/Frame_VAD_Multilingual_MarbleNet_v2.0
+(https://huggingface.co/nvidia/Frame_VAD_Multilingual_MarbleNet_v2.0) and is
+distributed under the same NVIDIA Open Model License. A copy of that license is
+in LICENSE-NVIDIA-OPEN-MODEL.txt in this directory. The file is redistributed
+unmodified.
+
+Training audio for the fine-tune: YODAS v3.1 (CC BY) and MUSAN (CC BY 4.0).
+
+The model weights are not covered by the MIT / Apache-2.0 license of the
+marblenet-vad source code.

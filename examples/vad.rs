@@ -2,7 +2,10 @@
 //!
 //! Usage:
 //! ```bash
-//! cargo run --release --example vad -- frame_vad_marblenet_v2.0_ft_uk_ru_en.npz audio.wav
+//! # bundled model
+//! cargo run --release --example vad -- audio.wav
+//! # your own weights
+//! cargo run --release --example vad -- audio.wav path/to/model.npz
 //! ```
 
 use std::env;
@@ -43,21 +46,29 @@ fn read_wav_mono_f32(path: &str) -> Result<Vec<f32>, Box<dyn Error>> {
     }
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
-    let mut args = env::args().skip(1);
-    let model_path = args
-        .next()
-        .ok_or("usage: vad <model.npz> <audio_16khz.wav>")?;
-    let wav_path = args
-        .next()
-        .ok_or("usage: vad <model.npz> <audio_16khz.wav>")?;
+#[cfg(feature = "bundled-model")]
+fn load_bundled() -> Result<MarbleNetVad, Box<dyn Error>> {
+    Ok(MarbleNetVad::bundled())
+}
 
-    let vad = MarbleNetVad::from_npz_file(&model_path)?;
+#[cfg(not(feature = "bundled-model"))]
+fn load_bundled() -> Result<MarbleNetVad, Box<dyn Error>> {
+    Err("built without the `bundled-model` feature: pass a model path".into())
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    const USAGE: &str = "usage: vad <audio_16khz.wav> [model.npz]";
+    let mut args = env::args().skip(1);
+    let wav_path = args.next().ok_or(USAGE)?;
+    let vad = match args.next() {
+        Some(model_path) => MarbleNetVad::from_npz_file(&model_path)?,
+        None => load_bundled()?,
+    };
     let audio = read_wav_mono_f32(&wav_path)?;
     let probs = vad.frame_probs(&audio)?;
 
     let cfg = PostprocessingConfig::default();
-    let segments = speech_segments(probs.as_slice().unwrap(), FRAME_LENGTH_IN_SEC, &cfg);
+    let segments = speech_segments(&probs, FRAME_LENGTH_IN_SEC, &cfg);
 
     println!(
         "Audio: {:.2}s ({} frames @ 20 ms), detected {} speech segment(s):",

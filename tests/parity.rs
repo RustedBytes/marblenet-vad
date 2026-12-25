@@ -56,15 +56,11 @@ fn postprocessing_hysteresis_and_gap_filling() {
     let raw = binarization(&probs, FRAME_LENGTH_IN_SEC, 0.3, 0.3, 0.0, 0.0);
     assert_eq!(raw.len(), 2);
 
-    let cfg = PostprocessingConfig {
-        onset: 0.3,
-        offset: 0.3,
-        pad_onset: 0.0,
-        pad_offset: 0.0,
-        min_duration_on: 0.1,
-        min_duration_off: 0.15, // should merge the 0.10s gap
-        filter_speech_first: true,
-    };
+    let cfg = PostprocessingConfig::default()
+        .with_thresholds(0.3, 0.3)
+        .with_padding(0.0, 0.0)
+        .with_min_durations(0.1, 0.15) // 0.15 s minimum gap merges the 0.10 s gap
+        .with_filter_speech_first(true);
     let segs = speech_segments(&probs, FRAME_LENGTH_IN_SEC, &cfg);
     assert_eq!(segs.len(), 1);
     assert!((segs[0].start - 0.2).abs() < 1e-4);
@@ -75,10 +71,10 @@ fn postprocessing_hysteresis_and_gap_filling() {
 ///
 /// Run with:
 /// ```bash
-/// MARBLENET_NPZ=/path/to/frame_vad_marblenet_v2.0_ft_uk_ru_en.npz \
-/// MARBLENET_REF_NPZ=/path/to/ref_test_vectors.npz \
-/// cargo test -- --ignored --nocapture
+/// MARBLENET_REF_NPZ=/path/to/ref_test_vectors.npz cargo test -- --ignored --nocapture
 /// ```
+///
+/// Uses the model in `models/` unless `MARBLENET_NPZ` points to another `.npz`.
 #[test]
 #[ignore]
 fn parity_with_python_reference() {
@@ -87,16 +83,21 @@ fn parity_with_python_reference() {
     use std::fs::File;
     use zip::ZipArchive;
 
-    let model_path =
-        std::env::var("MARBLENET_NPZ").expect("set MARBLENET_NPZ to model .npz path");
+    let model_path = std::env::var("MARBLENET_NPZ").unwrap_or_else(|_| {
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/models/frame_vad_marblenet_v2.0_ft_uk_ru_en.npz"
+        )
+        .to_string()
+    });
     let ref_path =
         std::env::var("MARBLENET_REF_NPZ").expect("set MARBLENET_REF_NPZ to reference .npz path");
 
     let mut zf = ZipArchive::new(File::open(&ref_path).unwrap()).unwrap();
     let audio = Array1::<f32>::read_npy(&mut zf.by_name("audio.npy").unwrap()).unwrap();
     let ref_feats = Array2::<f32>::read_npy(&mut zf.by_name("feats.npy").unwrap()).unwrap();
-    let ref_seq_len = Array1::<i64>::read_npy(&mut zf.by_name("seq_len.npy").unwrap()).unwrap()[0]
-        as usize;
+    let ref_seq_len =
+        Array1::<i64>::read_npy(&mut zf.by_name("seq_len.npy").unwrap()).unwrap()[0] as usize;
     let ref_probs = Array1::<f32>::read_npy(&mut zf.by_name("probs.npy").unwrap()).unwrap();
 
     let (feats, seq_len) = log_mel_spectrogram(audio.as_slice().unwrap());
@@ -130,7 +131,7 @@ fn parity_with_python_reference() {
     );
 
     let segs = speech_segments(
-        probs.as_slice().unwrap(),
+        &probs,
         FRAME_LENGTH_IN_SEC,
         &PostprocessingConfig::default(),
     );
