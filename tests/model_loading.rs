@@ -318,3 +318,36 @@ fn archive_errors_keep_their_source() {
     let err = MarbleNetVad::from_npz_bytes(b"definitely not a zip").unwrap_err();
     assert!(std::error::Error::source(&err).is_some());
 }
+
+/// Regression: 1.0.0 panicked ("w is standard C-contiguous") on weights saved with
+/// `fortran_order: True`. They must load and give the same output as C order.
+#[test]
+fn fortran_order_weights_match_c_order() {
+    // Same values as the C-order dw entry, stored column-major.
+    let shape = [N_MELS, 3];
+    let c_bytes = weights(&shape, 1);
+    let vals: Vec<[u8; 4]> = c_bytes
+        .chunks(4)
+        .map(|c| [c[0], c[1], c[2], c[3]])
+        .collect();
+    let mut f_bytes = Vec::new();
+    for col in 0..3 {
+        for row in 0..N_MELS {
+            f_bytes.extend_from_slice(&vals[row * 3 + col]);
+        }
+    }
+    let f = npy(
+        &format!(
+            "{{'descr': '<f4', 'fortran_order': True, 'shape': ({}, 3), }}",
+            N_MELS
+        ),
+        &f_bytes,
+    );
+    let a = TinyModel::new().load().unwrap();
+    let b = TinyModel::new().set("b0.r0.dw", f).load().unwrap();
+    let audio: Vec<f32> = (0..8000).map(|i| ((i as f32) * 0.01).sin()).collect();
+    assert_eq!(
+        a.frame_probs(&audio).unwrap(),
+        b.frame_probs(&audio).unwrap()
+    );
+}

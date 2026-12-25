@@ -4,11 +4,14 @@
 //! Model files are treated as untrusted input: every entry is read with a size cap,
 //! and the shape declared in an `.npy` header is checked against the number of payload
 //! bytes actually present before any array is allocated.
+//!
+//! Only the small subset of the `.npy` format that MarbleNet exports use is supported:
+//! format versions 1–3, `float32` arrays (`<f4` or `>f4`, C or Fortran order) and 0-D
+//! string arrays. Arrays are always returned in standard (C-contiguous) layout.
 
 use std::io::{Read, Seek};
 
-use ndarray::{Array1, Array2, Array3};
-use ndarray_npy::ReadNpyExt;
+use ndarray::{Array, Array1, Array2, Array3, Dimension, IxDyn, ShapeBuilder};
 use zip::ZipArchive;
 
 use crate::error::VadError;
@@ -69,28 +72,61 @@ impl<R: Read + Seek> NpzArchive<R> {
     }
 
     /// Reads a numeric entry after checking its declared shape against its real size.
-    fn read_f32_entry(&mut self, name: &str) -> Result<Vec<u8>, VadError> {
+    /// Reads a `float32` entry of rank `D` into a C-contiguous array.
+    fn read_f32_array<D: Dimension>(&mut self, name: &str) -> Result<Array<f32, D>, VadError> {
         let bytes = self.read_entry(name)?;
-        check_f32_payload(name, &bytes)?;
-        Ok(bytes)
+        let (header, payload) = parse_f32_npy(name, &bytes)?;
+        let err = |reason: String| VadError::archive_msg(format!("array '{name}': {reason}"));
+
+        if let Some(ndim) = D::NDIM {
+            if header.shape.len() != ndim {
+                return Err(err(format!(
+                    "expected a {ndim}-D array, got shape {:?}",
+                    header.shape
+                )));
+            }
+        }
+
+        // `parse_f32_npy` guarantees `payload.len() == 4 * product(shape)`.
+        let data: Vec<f32> = (0..payload.len() / 4)
+            .map(|i| {
+                let b = [
+                    payload[4 * i],
+                    payload[4 * i + 1],
+                    payload[4 * i + 2],
+                    payload[4 * i + 3],
+                ];
+                if header.big_endian {
+                    f32::from_be_bytes(b)
+                } else {
+                    f32::from_le_bytes(b)
+                }
+            })
+            .collect();
+
+        let array = Array::from_shape_vec(IxDyn(&header.shape).set_f(header.fortran_order), data)
+            .map_err(|e| err(format!("cannot build array: {e}")))?
+            .into_dimensionality::<D>()
+            .map_err(|e| err(format!("cannot build array: {e}")))?;
+
+        // The convolution kernels index raw slices, so always hand out C-contiguous data.
+        Ok(if header.fortran_order {
+            array.as_standard_layout().into_owned()
+        } else {
+            array
+        })
     }
 
     pub(crate) fn read_array1(&mut self, name: &str) -> Result<Array1<f32>, VadError> {
-        let bytes = self.read_f32_entry(name)?;
-        Array1::<f32>::read_npy(bytes.as_slice())
-            .map_err(|e| VadError::archive(format!("cannot read f32 array '{name}'"), e))
+        self.read_f32_array(name)
     }
 
     pub(crate) fn read_array2(&mut self, name: &str) -> Result<Array2<f32>, VadError> {
-        let bytes = self.read_f32_entry(name)?;
-        Array2::<f32>::read_npy(bytes.as_slice())
-            .map_err(|e| VadError::archive(format!("cannot read f32 array '{name}'"), e))
+        self.read_f32_array(name)
     }
 
     pub(crate) fn read_array3(&mut self, name: &str) -> Result<Array3<f32>, VadError> {
-        let bytes = self.read_f32_entry(name)?;
-        Array3::<f32>::read_npy(bytes.as_slice())
-            .map_err(|e| VadError::archive(format!("cannot read f32 array '{name}'"), e))
+        self.read_f32_array(name)
     }
 
     /// Reads a 0-D NumPy string array (`<U...`, `>U...`, or `|S...`) such as `config.npy`.
@@ -137,20 +173,37 @@ fn split_npy<'a>(name: &str, bytes: &'a [u8]) -> Result<(&'a str, &'a [u8]), Vad
     Ok((header, &bytes[data_offset..]))
 }
 
-/// Verifies that an `.npy` entry declares an `f32` array whose
-/// element count matches the payload size. This must run before
-/// `ndarray-npy`, which allocates from the declared shape.
-fn check_f32_payload(name: &str, bytes: &[u8]) -> Result<(), VadError> {
+/// Header fields of a `float32` `.npy` entry.
+#[derive(Debug)]
+struct F32Header {
+    shape: Vec<usize>,
+    big_endian: bool,
+    fortran_order: bool,
+}
+
+/// Parses the header of a `float32` `.npy` entry and checks that the payload holds
+/// exactly the declared number of elements. Allocation sizes are derived from the
+/// payload only after this check passes.
+fn parse_f32_npy<'a>(name: &str, bytes: &'a [u8]) -> Result<(F32Header, &'a [u8]), VadError> {
     let (header, payload) = split_npy(name, bytes)?;
     let err = |reason: String| VadError::archive_msg(format!("array '{name}': {reason}"));
 
     let descr = extract_str_value(header, "descr")
         .ok_or_else(|| err("could not locate 'descr' in header".into()))?;
-    if !matches!(descr, "<f4" | ">f4" | "f4") {
-        return Err(err(format!(
-            "expected dtype float32 ('<f4'), got '{descr}'"
-        )));
-    }
+    let big_endian = match descr {
+        "<f4" => false,
+        ">f4" => true,
+        _ => {
+            return Err(err(format!(
+                "expected dtype float32 ('<f4' or '>f4'), got '{descr}'"
+            )))
+        }
+    };
+    let fortran_order = match value_after_key(header, "fortran_order") {
+        Some(v) if v.starts_with("False") => false,
+        Some(v) if v.starts_with("True") => true,
+        _ => return Err(err("could not parse 'fortran_order' in header".into())),
+    };
     let shape =
         extract_shape(header).ok_or_else(|| err("could not parse 'shape' in header".into()))?;
     let expected = shape
@@ -163,7 +216,14 @@ fn check_f32_payload(name: &str, bytes: &[u8]) -> Result<(), VadError> {
             payload.len()
         )));
     }
-    Ok(())
+    Ok((
+        F32Header {
+            shape,
+            big_endian,
+            fortran_order,
+        },
+        payload,
+    ))
 }
 
 /// Parses a single NumPy `.npy` file whose payload is a Unicode (`<U`/`>U`) or byte (`|S`) string.
@@ -305,7 +365,7 @@ mod tests {
             "{'descr': '<f4', 'fortran_order': False, 'shape': (2,), }",
             &[0; 8],
         );
-        assert!(check_f32_payload("a", &ok).is_ok());
+        assert!(parse_f32_npy("a", &ok).is_ok());
 
         // Tiny entry claiming a huge array must be rejected before allocation.
         let huge = npy(
@@ -313,7 +373,7 @@ mod tests {
             &[0; 8],
         );
         assert!(matches!(
-            check_f32_payload("a", &huge),
+            parse_f32_npy("a", &huge),
             Err(VadError::InvalidArchive { .. })
         ));
 
@@ -321,13 +381,104 @@ mod tests {
             "{'descr': '<f4', 'fortran_order': False, 'shape': (18446744073709551615, 2), }",
             &[],
         );
-        assert!(check_f32_payload("a", &overflow).is_err());
+        assert!(parse_f32_npy("a", &overflow).is_err());
 
         let wrong_dtype = npy(
             "{'descr': '<f8', 'fortran_order': False, 'shape': (1,), }",
             &[0; 8],
         );
-        assert!(check_f32_payload("a", &wrong_dtype).is_err());
+        assert!(parse_f32_npy("a", &wrong_dtype).is_err());
+    }
+
+    /// Wraps `.npy` entries in an in-memory `.npz` archive.
+    fn archive(entries: &[(&str, Vec<u8>)]) -> NpzArchive<std::io::Cursor<Vec<u8>>> {
+        use std::io::Write;
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, bytes) in entries {
+            zw.start_file(format!("{name}.npy"), opts).unwrap();
+            zw.write_all(bytes).unwrap();
+        }
+        NpzArchive::new(zw.finish().unwrap()).unwrap()
+    }
+
+    fn f32_bytes(values: &[f32], big_endian: bool) -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|v| {
+                if big_endian {
+                    v.to_be_bytes()
+                } else {
+                    v.to_le_bytes()
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn decodes_little_and_big_endian() {
+        let values = [1.5_f32, -2.25, 3.0e-7, f32::MAX];
+        let le = npy(
+            "{'descr': '<f4', 'fortran_order': False, 'shape': (4,), }",
+            &f32_bytes(&values, false),
+        );
+        let be = npy(
+            "{'descr': '>f4', 'fortran_order': False, 'shape': (4,), }",
+            &f32_bytes(&values, true),
+        );
+        let mut npz = archive(&[("le", le), ("be", be)]);
+        assert_eq!(npz.read_array1("le").unwrap().to_vec(), values);
+        assert_eq!(npz.read_array1("be").unwrap().to_vec(), values);
+    }
+
+    #[test]
+    fn fortran_order_is_returned_in_standard_layout() {
+        // Logical 2x3 matrix [[1, 2, 3], [4, 5, 6]], stored column by column.
+        let c = npy(
+            "{'descr': '<f4', 'fortran_order': False, 'shape': (2, 3), }",
+            &f32_bytes(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], false),
+        );
+        let f = npy(
+            "{'descr': '<f4', 'fortran_order': True, 'shape': (2, 3), }",
+            &f32_bytes(&[1.0, 4.0, 2.0, 5.0, 3.0, 6.0], false),
+        );
+        let mut npz = archive(&[("c", c), ("f", f)]);
+        let c = npz.read_array2("c").unwrap();
+        let f = npz.read_array2("f").unwrap();
+        assert_eq!(c, f);
+        assert_eq!(f[(1, 0)], 4.0);
+        // The convolution code relies on contiguous row-major slices.
+        assert_eq!(f.as_slice().unwrap(), &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+
+        let f3 = npy(
+            "{'descr': '<f4', 'fortran_order': True, 'shape': (2, 1, 2), }",
+            &f32_bytes(&[1.0, 3.0, 2.0, 4.0], false),
+        );
+        let a3 = archive(&[("f3", f3)]).read_array3("f3").unwrap();
+        assert_eq!(a3.as_slice().unwrap(), &[1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn rank_and_header_errors() {
+        let two_d = npy(
+            "{'descr': '<f4', 'fortran_order': False, 'shape': (1, 2), }",
+            &[0; 8],
+        );
+        let no_order = npy("{'descr': '<f4', 'shape': (2,), }", &[0; 8]);
+        let bare_dtype = npy(
+            "{'descr': 'f4', 'fortran_order': False, 'shape': (2,), }",
+            &[0; 8],
+        );
+        let mut npz = archive(&[("a", two_d), ("b", no_order), ("c", bare_dtype)]);
+        assert!(matches!(
+            npz.read_array1("a"),
+            Err(VadError::InvalidArchive { .. })
+        ));
+        assert!(npz.read_array2("a").is_ok());
+        assert!(npz.read_array3("a").is_err());
+        assert!(npz.read_array1("b").is_err());
+        assert!(npz.read_array1("c").is_err());
     }
 
     #[test]
