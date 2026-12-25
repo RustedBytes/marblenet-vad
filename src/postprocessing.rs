@@ -147,11 +147,16 @@ pub(crate) fn merge_overlap_segments(mut segments: Vec<[f32; 2]>) -> Vec<[f32; 2
     merged
 }
 
+/// Whether a `[start, end]` segment lasts at least `threshold` seconds.
+fn lasts_at_least(seg: [f32; 2], threshold: f64) -> bool {
+    f64::from(seg[1] - seg[0]) >= threshold
+}
+
 fn filter_short_segments(segments: &[[f32; 2]], threshold: f64) -> Vec<[f32; 2]> {
     segments
         .iter()
         .copied()
-        .filter(|seg| ((seg[1] - seg[0]) as f64) >= threshold)
+        .filter(|&seg| lasts_at_least(seg, threshold))
         .collect()
 }
 
@@ -162,13 +167,6 @@ fn get_gap_segments(segments: &[[f32; 2]]) -> Vec<[f32; 2]> {
     let mut sorted = segments.to_vec();
     sorted.sort_by(|a, b| a[0].total_cmp(&b[0]));
     sorted.windows(2).map(|w| [w[0][1], w[1][0]]).collect()
-}
-
-fn remove_segments(original: Vec<[f32; 2]>, to_remove: &[[f32; 2]]) -> Vec<[f32; 2]> {
-    original
-        .into_iter()
-        .filter(|seg| !to_remove.iter().any(|r| r[0] == seg[0] && r[1] == seg[1]))
-        .collect()
 }
 
 /// First step of [`speech_segments`]: turns frame probabilities into raw `[start, end]`
@@ -195,6 +193,12 @@ fn remove_segments(original: Vec<[f32; 2]>, to_remove: &[[f32; 2]]) -> Vec<[f32;
 /// let [start, end] = segments[0];
 /// assert!((start - 0.02).abs() < 1e-6 && (end - 0.06).abs() < 1e-6);
 /// ```
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "frame indices are far below 2^52; segments are f32 to match the NeMo reference"
+)]
 pub fn binarization(
     probs: &[f32],
     frame_length_in_sec: f64,
@@ -253,6 +257,7 @@ pub fn binarization(
 /// let filtered = filtering(segments, 0.2, 0.3, true);
 /// assert_eq!(filtered, vec![[0.0, 2.0]]);
 /// ```
+#[must_use]
 pub fn filtering(
     mut segments: Vec<[f32; 2]>,
     min_duration_on: f64,
@@ -264,9 +269,12 @@ pub fn filtering(
     }
 
     let fill_short_gaps = |segs: Vec<[f32; 2]>| -> Vec<[f32; 2]> {
-        let gaps = get_gap_segments(&segs);
-        let long_gaps = filter_short_segments(&gaps, min_duration_off);
-        let short_gaps = remove_segments(gaps, &long_gaps);
+        // Gaps shorter than `min_duration_off` become speech. (The Python reference
+        // computes this as "all gaps minus the long gaps", which is the same set.)
+        let short_gaps: Vec<[f32; 2]> = get_gap_segments(&segs)
+            .into_iter()
+            .filter(|&gap| !lasts_at_least(gap, min_duration_off))
+            .collect();
         let mut combined = segs;
         combined.extend(short_gaps);
         merge_overlap_segments(combined)
@@ -322,6 +330,7 @@ pub fn filtering(
 /// assert!((segments[0].start - 0.2).abs() < 1e-9);
 /// assert!((segments[0].duration - 0.41).abs() < 1e-9); // 0.4 s + 10 ms
 /// ```
+#[must_use]
 pub fn speech_segments(
     probs: &[f32],
     frame_length_in_sec: f64,
@@ -347,8 +356,8 @@ pub fn speech_segments(
         .into_iter()
         .map(|seg| {
             let duration_f32 = seg[1] - seg[0] + UNIT_FRAME_LEN;
-            let start = round4(seg[0] as f64);
-            let duration = round4(duration_f32 as f64);
+            let start = round4(f64::from(seg[0]));
+            let duration = round4(f64::from(duration_f32));
             SpeechSegment {
                 start,
                 end: start + duration,

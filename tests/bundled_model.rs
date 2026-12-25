@@ -1,5 +1,9 @@
 //! Tests for the embedded model (`bundled-model` feature, on by default).
 #![cfg(feature = "bundled-model")]
+#![expect(
+    clippy::cast_precision_loss,
+    reason = "test signals are generated from sample indices and PRNG bits"
+)]
 
 use marblenet_vad::{
     speech_segments, MarbleNetVad, PostprocessingConfig, FRAME_LENGTH_IN_SEC, N_MELS, SAMPLE_RATE,
@@ -23,11 +27,16 @@ fn synthetic_audio() -> Vec<f32> {
     (0..SAMPLE_RATE * 73 / 10)
         .map(|i| {
             state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
             let noise = ((state >> 33) as f32 / (1u64 << 31) as f32) - 0.5;
             let t = i as f32 / SAMPLE_RATE as f32;
-            let env = if (t as usize) & 1 == 0 { 1.0 } else { 0.02 };
+            // Loud in even seconds, near-silent in odd ones.
+            let env = if (i / SAMPLE_RATE) % 2 == 0 {
+                1.0
+            } else {
+                0.02
+            };
             let tau = std::f32::consts::TAU;
             let glide = 150.0 + 80.0 * (3.0 * t).sin();
             env * (0.3 * (tau * 220.0 * t).sin() + 0.2 * (tau * glide * t).sin() + 0.1 * noise)

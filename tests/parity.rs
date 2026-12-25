@@ -76,7 +76,7 @@ fn postprocessing_hysteresis_and_gap_filling() {
 ///
 /// Uses the model in `models/` unless `MARBLENET_NPZ` points to another `.npz`.
 #[test]
-#[ignore]
+#[ignore = "needs Python reference vectors: set MARBLENET_REF_NPZ"]
 fn parity_with_python_reference() {
     use ndarray::{Array1, Array2};
     use ndarray_npy::ReadNpyExt;
@@ -96,8 +96,10 @@ fn parity_with_python_reference() {
     let mut zf = ZipArchive::new(File::open(&ref_path).unwrap()).unwrap();
     let audio = Array1::<f32>::read_npy(&mut zf.by_name("audio.npy").unwrap()).unwrap();
     let ref_feats = Array2::<f32>::read_npy(&mut zf.by_name("feats.npy").unwrap()).unwrap();
-    let ref_seq_len =
-        Array1::<i64>::read_npy(&mut zf.by_name("seq_len.npy").unwrap()).unwrap()[0] as usize;
+    let ref_seq_len = usize::try_from(
+        Array1::<i64>::read_npy(&mut zf.by_name("seq_len.npy").unwrap()).unwrap()[0],
+    )
+    .unwrap();
     let ref_probs = Array1::<f32>::read_npy(&mut zf.by_name("probs.npy").unwrap()).unwrap();
 
     let (feats, seq_len) = log_mel_spectrogram(audio.as_slice().unwrap());
@@ -136,5 +138,5 @@ fn parity_with_python_reference() {
         &PostprocessingConfig::default(),
     );
     println!("detected segments: {segs:?}");
-    assert!(!segs.is_empty());
+    assert_ne!(segs, Vec::new(), "expected speech in the reference audio");
 }

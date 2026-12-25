@@ -15,6 +15,10 @@ use marblenet_vad::{
     speech_segments, MarbleNetVad, PostprocessingConfig, FRAME_LENGTH_IN_SEC, SAMPLE_RATE,
 };
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "PCM samples and channel counts fit f32, the model's sample type"
+)]
 fn read_wav_mono_f32(path: &str) -> Result<Vec<f32>, Box<dyn Error>> {
     let mut reader = hound::WavReader::open(path)?;
     let spec = reader.spec();
@@ -47,6 +51,10 @@ fn read_wav_mono_f32(path: &str) -> Result<Vec<f32>, Box<dyn Error>> {
 }
 
 #[cfg(feature = "bundled-model")]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the variant built without `bundled-model`"
+)]
 fn load_bundled() -> Result<MarbleNetVad, Box<dyn Error>> {
     Ok(MarbleNetVad::bundled())
 }
@@ -56,6 +64,10 @@ fn load_bundled() -> Result<MarbleNetVad, Box<dyn Error>> {
     Err("built without the `bundled-model` feature: pass a model path".into())
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "sample counts are far below 2^52; only used for display"
+)]
 fn main() -> Result<(), Box<dyn Error>> {
     const USAGE: &str = "usage: vad <audio_16khz.wav> [model.npz]";
     let mut args = env::args().skip(1);

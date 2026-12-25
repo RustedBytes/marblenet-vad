@@ -1,14 +1,34 @@
 [package]
 name = "marblenet-vad"
-version = "1.0.1"
+version = "2.0.0"
 edition = "2021"
-description = "Pure-Rust ndarray inference for NVIDIA/speech-uk Frame VAD MarbleNet v2.0 (.npz NumPy weights)"
+rust-version = "1.101"
+description = "Voice activity detection in pure Rust with MarbleNet v2.0: finds speech in 16 kHz audio, model bundled (Ukrainian, Russian, English)"
 license = "(MIT OR Apache-2.0) AND LicenseRef-NVIDIA-Open-Model-License"
 repository = "https://github.com/RustedBytes/marblenet-vad"
 documentation = "https://docs.rs/marblenet-vad"
 readme = "README.md"
-keywords = ["vad", "marblenet", "audio", "ndarray", "speech"]
+include = [
+    "/src",
+    "/examples",
+    "/tests",
+    "/models",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-MIT",
+    "/LICENSE-APACHE",
+]
+keywords = ["vad", "voice-activity", "speech", "audio", "marblenet"]
 categories = ["multimedia::audio", "science"]
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+# Profiles apply only to builds of this repository (the example, tests, benches);
+# Cargo ignores them when this crate is used as a dependency.
+[profile.release]
+# Rust 1.101: remove absolute paths (home directory, username) from build outputs.
+trim-paths = "object"
 
 [package.metadata.docs.rs]
 all-features = true
@@ -22,14 +42,15 @@ default = ["bundled-model"]
 bundled-model = []
 
 [dependencies]
-ndarray = "0.16"
-realfft = "3.4"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-thiserror = "2.0"
-zip = { version = "2.2", default-features = false, features = ["deflate"] }
+ndarray = "0.17"
+realfft = "3.5"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.24"
+# Read-only use: deflate decoding through flate2 with the pure-Rust zlib-rs backend.
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 # Only for reading Python reference vectors in tests/parity.rs.
-ndarray-npy = { version = "0.9", default-features = false }
-hound = "3.5"
+ndarray-npy = { version = "0.11", default-features = false }
+hound = "3.5.1"

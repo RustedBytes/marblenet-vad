@@ -83,6 +83,12 @@ fn mel_to_hz(mel: f64) -> f64 {
 /// assert_eq!(fb.dim(), (80, 257));
 /// assert!(fb.iter().all(|&w| w >= 0.0));
 /// ```
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "sample rates, FFT sizes and band counts are far below 2^52; the matrix is f32 like librosa's"
+)]
 pub fn mel_filterbank(
     sr: usize,
     n_fft: usize,
@@ -133,6 +139,11 @@ struct CachedFilterbank {
     mel_sparse: Vec<(usize, Vec<f32>)>,
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "window indices are below 400; the window is f32 like NeMo's"
+)]
 fn cached_fb() -> &'static CachedFilterbank {
     static CACHE: OnceLock<CachedFilterbank> = OnceLock::new();
     CACHE.get_or_init(|| {
@@ -182,6 +193,7 @@ fn cached_fb() -> &'static CachedFilterbank {
 /// assert_eq!(get_seq_len(159), 0); // shorter than one hop
 /// ```
 #[inline]
+#[must_use]
 pub fn get_seq_len(num_samples: usize) -> usize {
     (num_samples + 2 * (N_FFT / 2) - N_FFT) / HOP_LENGTH
 }
@@ -203,6 +215,11 @@ pub fn get_seq_len(num_samples: usize) -> usize {
 /// [`MarbleNetVad::frame_probs`](crate::MarbleNetVad::frame_probs) calls this for you;
 /// use it directly to cache, inspect or modify features.
 ///
+/// # Panics
+///
+/// Never: the only check is that the FFT buffers match the FFT plan, and both are
+/// created together inside this function.
+///
 /// # Example
 ///
 /// ```
@@ -217,6 +234,7 @@ pub fn get_seq_len(num_samples: usize) -> usize {
 /// let valid = features.slice(marblenet_vad::ndarray::s![.., ..seq_len]);
 /// assert_eq!(valid.ncols(), 100);
 /// ```
+#[must_use]
 pub fn log_mel_spectrogram(audio: &[f32]) -> (Array2<f32>, usize) {
     let seq_len = get_seq_len(audio.len());
     let pad = N_FFT / 2;

@@ -170,7 +170,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! marblenet-vad = { version = "1", default-features = false }
+//! marblenet-vad = { version = "2", default-features = false }
 //! ```
 //!
 //! # Model license

@@ -19,6 +19,8 @@ The crate is published on [crates.io](https://crates.io/crates/marblenet-vad). A
 
 ## Installation
 
+Requires Rust 1.101 or newer.
+
 ```bash
 cargo add marblenet-vad
 ```
@@ -27,7 +29,7 @@ Or add it to `Cargo.toml` yourself:
 
 ```toml
 [dependencies]
-marblenet-vad = "1"
+marblenet-vad = "2"
 ```
 
 ## Model weights
@@ -38,7 +40,7 @@ To use different MarbleNet v2.0 `.npz` weights, load them with `MarbleNetVad::fr
 
 ```toml
 [dependencies]
-marblenet-vad = { version = "1", default-features = false }
+marblenet-vad = { version = "2", default-features = false }
 ```
 
 ## Usage

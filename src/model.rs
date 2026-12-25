@@ -331,6 +331,10 @@ impl MarbleNetVad {
     /// - [`VadError::ShapeMismatch`]: a weight has the wrong shape.
     /// - [`VadError::InvalidConfig`]: the config is outside the limits above.
     /// - [`VadError::Io`]: reading from `reader` failed.
+    #[expect(
+        clippy::similar_names,
+        reason = "`dw`/`pw` are the standard depthwise/pointwise names"
+    )]
     pub fn from_npz_reader<R: Read + Seek>(reader: R) -> Result<Self, VadError> {
         let mut npz = NpzArchive::new(reader)?;
         let config_json = npz.read_string("config")?;
@@ -423,6 +427,7 @@ impl MarbleNetVad {
     }
 
     /// Returns the model's architecture, as read from its `config` entry.
+    #[must_use]
     pub fn config(&self) -> &ModelConfig {
         &self.config
     }
@@ -498,6 +503,10 @@ impl MarbleNetVad {
     /// # }
     /// # Ok::<(), marblenet_vad::VadError>(())
     /// ```
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "array views are cheap handles; taking them by value is the ndarray convention"
+    )]
     pub fn forward(&self, features: ArrayView2<'_, f32>) -> Result<Array1<f32>, VadError> {
         if features.nrows() != self.config.feat_in {
             return Err(VadError::shape(

@@ -3,6 +3,11 @@
 //! A malformed archive must produce a `VadError`, never a panic or an
 //! unbounded allocation, and a model that loads must run without panicking.
 
+#![expect(
+    clippy::cast_precision_loss,
+    reason = "test signals and weights are generated from indices and PRNG bits"
+)]
+
 use std::io::{Cursor, Write};
 
 use marblenet_vad::{MarbleNetVad, VadError, N_MELS};
@@ -16,7 +21,7 @@ fn npy(header_dict: &str, payload: &[u8]) -> Vec<u8> {
     }
     header.push('\n');
     let mut out = b"\x93NUMPY\x01\x00".to_vec();
-    out.extend_from_slice(&(header.len() as u16).to_le_bytes());
+    out.extend_from_slice(&u16::try_from(header.len()).unwrap().to_le_bytes());
     out.extend_from_slice(header.as_bytes());
     out.extend_from_slice(payload);
     out
@@ -29,7 +34,7 @@ fn shape_str(shape: &[usize]) -> String {
             "({})",
             shape
                 .iter()
-                .map(|d| d.to_string())
+                .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -43,8 +48,8 @@ fn weights(shape: &[usize], seed: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(n * 4);
     for _ in 0..n {
         s = s
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
         let v = ((s >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 0.5;
         out.extend_from_slice(&v.to_le_bytes());
     }
@@ -135,8 +140,12 @@ impl TinyModel {
     }
 
     fn zip(&self) -> Vec<u8> {
+        self.zip_with(zip::CompressionMethod::Stored)
+    }
+
+    fn zip_with(&self, method: zip::CompressionMethod) -> Vec<u8> {
         let mut zw = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let opts = SimpleFileOptions::default().compression_method(method);
         zw.start_file("config.npy", opts).unwrap();
         zw.write_all(&string_npy(&self.config)).unwrap();
         for (name, bytes) in &self.entries {
@@ -175,6 +184,20 @@ fn tiny_model_loads_and_runs_on_any_length() {
     }
 }
 
+/// `np.savez_compressed` writes deflate-compressed entries; they must load too.
+#[test]
+fn deflate_compressed_archive_loads() {
+    let model = TinyModel::new();
+    let stored = MarbleNetVad::from_npz_bytes(&model.zip()).unwrap();
+    let deflated =
+        MarbleNetVad::from_npz_bytes(&model.zip_with(zip::CompressionMethod::Deflated)).unwrap();
+    let audio: Vec<f32> = (0..4_000).map(|i| ((i as f32) * 0.02).sin()).collect();
+    assert_eq!(
+        stored.frame_probs(&audio).unwrap(),
+        deflated.frame_probs(&audio).unwrap()
+    );
+}
+
 #[test]
 fn forward_rejects_wrong_feature_count() {
     let vad = TinyModel::new().load().unwrap();
@@ -185,21 +208,21 @@ fn forward_rejects_wrong_feature_count() {
     ));
 }
 
-fn assert_invalid_config(model: TinyModel) {
+fn assert_invalid_config(model: &TinyModel) {
     match model.load() {
         Err(VadError::InvalidConfig(_)) => {}
         other => panic!("expected InvalidConfig, got {other:?}"),
     }
 }
 
-fn assert_shape_mismatch(model: TinyModel, expected_name: &str) {
+fn assert_shape_mismatch(model: &TinyModel, expected_name: &str) {
     match model.load() {
         Err(VadError::ShapeMismatch { name, .. }) => assert_eq!(name, expected_name),
         other => panic!("expected ShapeMismatch for {expected_name}, got {other:?}"),
     }
 }
 
-fn assert_invalid_archive(model: TinyModel) {
+fn assert_invalid_archive(model: &TinyModel) {
     match model.load() {
         Err(VadError::InvalidArchive { .. }) => {}
         other => panic!("expected InvalidArchive, got {other:?}"),
@@ -208,22 +231,22 @@ fn assert_invalid_archive(model: TinyModel) {
 
 #[test]
 fn invalid_config_values_are_rejected() {
-    assert_invalid_config(TinyModel::new().config(r#""repeat": 2"#, r#""repeat": 0"#));
-    assert_invalid_config(TinyModel::new().config(r#""kernel": 5"#, r#""kernel": 4"#));
-    assert_invalid_config(TinyModel::new().config(r#""stride": 2"#, r#""stride": 0"#));
-    assert_invalid_config(TinyModel::new().config(r#""stride": 2"#, r#""stride": 1000"#));
-    assert_invalid_config(TinyModel::new().config(r#""dilation": 2"#, r#""dilation": 0"#));
+    assert_invalid_config(&TinyModel::new().config(r#""repeat": 2"#, r#""repeat": 0"#));
+    assert_invalid_config(&TinyModel::new().config(r#""kernel": 5"#, r#""kernel": 4"#));
+    assert_invalid_config(&TinyModel::new().config(r#""stride": 2"#, r#""stride": 0"#));
+    assert_invalid_config(&TinyModel::new().config(r#""stride": 2"#, r#""stride": 1000"#));
+    assert_invalid_config(&TinyModel::new().config(r#""dilation": 2"#, r#""dilation": 0"#));
     assert_invalid_config(
-        TinyModel::new().config(r#""dilation": 2"#, r#""dilation": 4611686018427387904"#),
+        &TinyModel::new().config(r#""dilation": 2"#, r#""dilation": 4611686018427387904"#),
     );
-    assert_invalid_config(TinyModel::new().config(r#""filters": 6"#, r#""filters": 0"#));
+    assert_invalid_config(&TinyModel::new().config(r#""filters": 6"#, r#""filters": 0"#));
     assert_invalid_config(
-        TinyModel::new().config(&format!(r#""feat_in": {N_MELS}"#), r#""feat_in": 0"#),
+        &TinyModel::new().config(&format!(r#""feat_in": {N_MELS}"#), r#""feat_in": 0"#),
     );
 
     let mut empty = TinyModel::new();
     empty.config = r#"{"feat_in": 80, "blocks": []}"#.into();
-    assert_invalid_config(empty);
+    assert_invalid_config(&empty);
 }
 
 #[test]
@@ -235,38 +258,41 @@ fn huge_repeat_fails_on_missing_weight_without_allocating() {
 #[test]
 fn weight_shapes_are_checked_against_config() {
     assert_shape_mismatch(
-        TinyModel::new().set("b0.r0.pw", f32_npy(&[6, 79], 9)),
+        &TinyModel::new().set("b0.r0.pw", f32_npy(&[6, 79], 9)),
         "b0.r0.pw",
     );
     assert_shape_mismatch(
-        TinyModel::new().set("b0.r0.dw", f32_npy(&[N_MELS, 5], 9)),
+        &TinyModel::new().set("b0.r0.dw", f32_npy(&[N_MELS, 5], 9)),
         "b0.r0.dw",
     );
-    assert_shape_mismatch(TinyModel::new().set("b0.r0.b", f32_npy(&[7], 9)), "b0.r0.b");
+    assert_shape_mismatch(
+        &TinyModel::new().set("b0.r0.b", f32_npy(&[7], 9)),
+        "b0.r0.b",
+    );
     // Channel count must chain from one layer to the next.
     assert_shape_mismatch(
-        TinyModel::new().set("b1.r0.dw", f32_npy(&[5, 5], 9)),
+        &TinyModel::new().set("b1.r0.dw", f32_npy(&[5, 5], 9)),
         "b1.r0.dw",
     );
     assert_shape_mismatch(
-        TinyModel::new().set("b1.res.w", f32_npy(&[5, 5], 9)),
+        &TinyModel::new().set("b1.res.w", f32_npy(&[5, 5], 9)),
         "b1.res.w",
     );
     assert_shape_mismatch(
-        TinyModel::new().set("b1.res.b", f32_npy(&[4], 9)),
+        &TinyModel::new().set("b1.res.b", f32_npy(&[4], 9)),
         "b1.res.b",
     );
     assert_shape_mismatch(
-        TinyModel::new().set("b2.r0.conv", f32_npy(&[4, 5, 3], 9)),
+        &TinyModel::new().set("b2.r0.conv", f32_npy(&[4, 5, 3], 9)),
         "b2.r0.conv",
     );
     assert_shape_mismatch(
-        TinyModel::new().set("b3.r0.conv", f32_npy(&[3, 5, 3], 9)),
+        &TinyModel::new().set("b3.r0.conv", f32_npy(&[3, 5, 3], 9)),
         "b3.r0.conv",
     );
-    assert_shape_mismatch(TinyModel::new().set("dec.w", f32_npy(&[3, 3], 9)), "dec.w");
-    assert_shape_mismatch(TinyModel::new().set("dec.w", f32_npy(&[2, 4], 9)), "dec.w");
-    assert_shape_mismatch(TinyModel::new().set("dec.b", f32_npy(&[3], 9)), "dec.b");
+    assert_shape_mismatch(&TinyModel::new().set("dec.w", f32_npy(&[3, 3], 9)), "dec.w");
+    assert_shape_mismatch(&TinyModel::new().set("dec.w", f32_npy(&[2, 4], 9)), "dec.w");
+    assert_shape_mismatch(&TinyModel::new().set("dec.b", f32_npy(&[3], 9)), "dec.b");
 }
 
 #[test]
@@ -284,27 +310,27 @@ fn corrupt_archives_are_rejected() {
         "{'descr': '<f4', 'fortran_order': False, 'shape': (1000000000,), }",
         &weights(&[6], 1),
     );
-    assert_invalid_archive(TinyModel::new().set("b0.r0.b", lying));
+    assert_invalid_archive(&TinyModel::new().set("b0.r0.b", lying));
 
     // Truncated payload.
     let mut short = f32_npy(&[6], 1);
     short.truncate(short.len() - 4);
-    assert_invalid_archive(TinyModel::new().set("b0.r0.b", short));
+    assert_invalid_archive(&TinyModel::new().set("b0.r0.b", short));
 
     // Wrong dtype.
     let f64_entry = npy(
         "{'descr': '<f8', 'fortran_order': False, 'shape': (6,), }",
         &[0; 48],
     );
-    assert_invalid_archive(TinyModel::new().set("b0.r0.b", f64_entry));
+    assert_invalid_archive(&TinyModel::new().set("b0.r0.b", f64_entry));
 
     // Not an NPY file at all.
-    assert_invalid_archive(TinyModel::new().set("b0.r0.b", b"hello".to_vec()));
+    assert_invalid_archive(&TinyModel::new().set("b0.r0.b", b"hello".to_vec()));
 
     // Config that is not JSON.
     let mut bad_json = TinyModel::new();
     bad_json.config = "{not json".into();
-    assert_invalid_archive(bad_json);
+    assert_invalid_archive(&bad_json);
 
     // Not a ZIP file.
     assert!(matches!(
@@ -337,10 +363,7 @@ fn fortran_order_weights_match_c_order() {
         }
     }
     let f = npy(
-        &format!(
-            "{{'descr': '<f4', 'fortran_order': True, 'shape': ({}, 3), }}",
-            N_MELS
-        ),
+        &format!("{{'descr': '<f4', 'fortran_order': True, 'shape': ({N_MELS}, 3), }}"),
         &f_bytes,
     );
     let a = TinyModel::new().load().unwrap();

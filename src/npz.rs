@@ -40,11 +40,8 @@ impl<R: Read + Seek> NpzArchive<R> {
 
     /// Reads a whole `.npy` entry into memory, refusing entries above [`MAX_ENTRY_BYTES`].
     fn read_entry(&mut self, name: &str) -> Result<Vec<u8>, VadError> {
-        let entry_name = if name.ends_with(".npy") {
-            name.to_string()
-        } else {
-            format!("{name}.npy")
-        };
+        // Callers pass array names without the extension, as NumPy's `np.load` does.
+        let entry_name = format!("{name}.npy");
         let entry = match self.archive.by_name(&entry_name) {
             Ok(file) => file,
             Err(zip::result::ZipError::FileNotFound) => {
@@ -344,7 +341,7 @@ mod tests {
         }
         header.push('\n');
         let mut out = b"\x93NUMPY\x01\x00".to_vec();
-        out.extend_from_slice(&(header.len() as u16).to_le_bytes());
+        out.extend_from_slice(&u16::try_from(header.len()).unwrap().to_le_bytes());
         out.extend_from_slice(header.as_bytes());
         out.extend_from_slice(payload);
         out

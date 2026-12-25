@@ -4,6 +4,37 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0]
+
+Model outputs are bit-identical to 1.0.1.
+
+### Changed (breaking)
+
+- Upgraded `ndarray` from 0.16 to 0.17. It appears in the public API
+  (`MarbleNetVad::forward`, `log_mel_spectrogram`, `mel_filterbank` and the
+  `marblenet_vad::ndarray` re-export), so callers of those functions must use
+  `ndarray` 0.17, for example through `marblenet_vad::ndarray`. Code that only uses
+  `frame_probs` and `speech_segments` needs no changes.
+- Minimum supported Rust version is now 1.101 (`rust-version` is set in `Cargo.toml`).
+
+### Changed
+
+- Upgraded `zip` from 2.6 to 9.10 (internal; its errors stay wrapped in `VadError`).
+  Deflate-compressed archives are decoded with the pure-Rust `zlib-rs` backend.
+- Pure functions (`speech_segments`, `binarization`, `filtering`,
+  `log_mel_spectrogram`, `mel_filterbank`, `get_seq_len`, `MarbleNetVad::config`)
+  are `#[must_use]`.
+- Gap filling in `filtering` runs in linear instead of quadratic time, with the same
+  results.
+- The crate is checked with `clippy::pedantic`; the release profile of this
+  repository uses `trim-paths = "object"` (Rust 1.101) so built binaries do not
+  contain local paths.
+
+### Migrating from 1.x
+
+- Update `ndarray` to 0.17 if you call `forward`, `log_mel_spectrogram` or
+  `mel_filterbank` with your own `ndarray` types, or use `marblenet_vad::ndarray`.
+
 ## [1.0.1]
 
 No API changes. Model outputs are bit-identical to 1.0.0.
@@ -105,6 +136,7 @@ on the reference model).
 
 Initial release.
 
+[2.0.0]: https://github.com/RustedBytes/marblenet-vad/compare/v1.0.1...v2.0.0
 [1.0.1]: https://github.com/RustedBytes/marblenet-vad/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/RustedBytes/marblenet-vad/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/RustedBytes/marblenet-vad/releases/tag/v0.1.0
