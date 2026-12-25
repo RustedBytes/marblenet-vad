@@ -1,0 +1,75 @@
+//! Minimal CLI example: run MarbleNet VAD on a 16 kHz mono WAV file.
+//!
+//! Usage:
+//! ```bash
+//! cargo run --release --example vad -- frame_vad_marblenet_v2.0_ft_uk_ru_en.npz audio.wav
+//! ```
+
+use std::env;
+use std::error::Error;
+
+use marblenet_vad::{
+    speech_segments, MarbleNetVad, PostprocessingConfig, FRAME_LENGTH_IN_SEC, SAMPLE_RATE,
+};
+
+fn read_wav_mono_f32(path: &str) -> Result<Vec<f32>, Box<dyn Error>> {
+    let mut reader = hound::WavReader::open(path)?;
+    let spec = reader.spec();
+    if spec.sample_rate as usize != SAMPLE_RATE {
+        return Err(format!(
+            "expected {} Hz WAV, got {} Hz (resample first)",
+            SAMPLE_RATE, spec.sample_rate
+        )
+        .into());
+    }
+    let channels = spec.channels as usize;
+    let interleaved: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => reader.samples::<f32>().collect::<Result<Vec<_>, _>>()?,
+        hound::SampleFormat::Int => {
+            let scale = (1_i64 << (spec.bits_per_sample - 1)) as f32;
+            reader
+                .samples::<i32>()
+                .map(|s| s.map(|v| (v as f32) / scale))
+                .collect::<Result<Vec<_>, _>>()?
+        }
+    };
+    if channels == 1 {
+        Ok(interleaved)
+    } else {
+        Ok(interleaved
+            .chunks_exact(channels)
+            .map(|ch| ch.iter().sum::<f32>() / channels as f32)
+            .collect())
+    }
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut args = env::args().skip(1);
+    let model_path = args
+        .next()
+        .ok_or("usage: vad <model.npz> <audio_16khz.wav>")?;
+    let wav_path = args
+        .next()
+        .ok_or("usage: vad <model.npz> <audio_16khz.wav>")?;
+
+    let vad = MarbleNetVad::from_npz_file(&model_path)?;
+    let audio = read_wav_mono_f32(&wav_path)?;
+    let probs = vad.frame_probs(&audio)?;
+
+    let cfg = PostprocessingConfig::default();
+    let segments = speech_segments(probs.as_slice().unwrap(), FRAME_LENGTH_IN_SEC, &cfg);
+
+    println!(
+        "Audio: {:.2}s ({} frames @ 20 ms), detected {} speech segment(s):",
+        audio.len() as f64 / SAMPLE_RATE as f64,
+        probs.len(),
+        segments.len()
+    );
+    for (idx, seg) in segments.iter().enumerate() {
+        println!(
+            "  [{idx}] {:8.4}s -> {:8.4}s (duration {:.4}s)",
+            seg.start, seg.end, seg.duration
+        );
+    }
+    Ok(())
+}

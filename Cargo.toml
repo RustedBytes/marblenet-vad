@@ -1,0 +1,20 @@
+[package]
+name = "marblenet-vad"
+version = "0.1.0"
+edition = "2021"
+description = "Pure-Rust ndarray inference for NVIDIA/speech-uk Frame VAD MarbleNet v2.0 (.npz NumPy weights)"
+license = "MIT OR Apache-2.0"
+keywords = ["vad", "marblenet", "audio", "ndarray", "speech"]
+categories = ["multimedia::audio", "science"]
+
+[dependencies]
+ndarray = "0.16"
+ndarray-npy = { version = "0.9", default-features = false }
+realfft = "3.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+hound = "3.5"

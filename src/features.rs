@@ -1,0 +1,217 @@
+//! Rust/ndarray port of NeMo's `AudioToMelSpectrogramPreprocessor` (inference mode),
+//! matching `marblenet/features.py` from `speech-uk/vad-marblenet`.
+//!
+//! Configuration: 16 kHz mono audio, 25 ms symmetric Hann window (400 samples),
+//! 10 ms hop (160 samples), 512-point FFT, 80 Slaney mel bands, pre-emphasis 0.97,
+//! `ln(mel + 2^-24)`, no feature normalization, `pad_to = 2`.
+
+use std::f64::consts::PI;
+use std::sync::OnceLock;
+
+use ndarray::Array2;
+use realfft::RealFftPlanner;
+
+/// Expected input audio sample rate in Hz.
+pub const SAMPLE_RATE: usize = 16_000;
+/// FFT size in samples.
+pub const N_FFT: usize = 512;
+/// Window length in samples (25 ms at 16 kHz).
+pub const WIN_LENGTH: usize = 400;
+/// Hop length in samples (10 ms at 16 kHz).
+pub const HOP_LENGTH: usize = 160;
+/// Number of mel filterbank channels.
+pub const N_MELS: usize = 80;
+/// Pre-emphasis filter coefficient.
+pub const PREEMPH: f32 = 0.97;
+/// Log guard (`2^-24`) added to mel power before taking natural log.
+pub const LOG_GUARD: f32 = 1.0 / 16_777_216.0;
+/// Output time dimension padding multiple.
+pub const PAD_TO: usize = 2;
+
+const WINDOW_OFFSET: usize = (N_FFT - WIN_LENGTH) / 2;
+const N_BINS: usize = N_FFT / 2 + 1;
+
+fn hz_to_mel(freq: f64) -> f64 {
+    let f_sp = 200.0 / 3.0;
+    let min_log_hz = 1000.0;
+    let min_log_mel = min_log_hz / f_sp;
+    let logstep = 6.4_f64.ln() / 27.0;
+    if freq >= min_log_hz {
+        min_log_mel + (freq.max(1e-10) / min_log_hz).ln() / logstep
+    } else {
+        freq / f_sp
+    }
+}
+
+fn mel_to_hz(mel: f64) -> f64 {
+    let f_sp = 200.0 / 3.0;
+    let min_log_hz = 1000.0;
+    let min_log_mel = min_log_hz / f_sp;
+    let logstep = 6.4_f64.ln() / 27.0;
+    if mel >= min_log_mel {
+        min_log_hz * (logstep * (mel - min_log_mel)).exp()
+    } else {
+        f_sp * mel
+    }
+}
+
+/// Compute Slaney-normalized mel filterbank matrix of shape `[n_mels, n_fft / 2 + 1]`.
+///
+/// Equivalent to `librosa.filters.mel(sr=sr, n_fft=n_fft, n_mels=n_mels, fmin=fmin, fmax=fmax, norm="slaney")`.
+pub fn mel_filterbank(
+    sr: usize,
+    n_fft: usize,
+    n_mels: usize,
+    fmin: f64,
+    fmax: Option<f64>,
+) -> Array2<f32> {
+    let sr_f = sr as f64;
+    let fmax = fmax.unwrap_or(sr_f / 2.0);
+    let n_bins = n_fft / 2 + 1;
+
+    let fftfreqs: Vec<f64> = (0..n_bins)
+        .map(|k| (k as f64) * sr_f / (n_fft as f64))
+        .collect();
+
+    let mel_min = hz_to_mel(fmin);
+    let mel_max = hz_to_mel(fmax);
+    let n_points = n_mels + 2;
+    let mel_f: Vec<f64> = (0..n_points)
+        .map(|i| {
+            let t = (i as f64) / ((n_points - 1) as f64);
+            mel_to_hz(mel_min + t * (mel_max - mel_min))
+        })
+        .collect();
+
+    let mut weights = Array2::<f32>::zeros((n_mels, n_bins));
+    for m in 0..n_mels {
+        let f_left = mel_f[m];
+        let f_center = mel_f[m + 1];
+        let f_right = mel_f[m + 2];
+        let d_lower = f_center - f_left;
+        let d_upper = f_right - f_center;
+        let enorm = 2.0 / (f_right - f_left);
+
+        for (b, &freq) in fftfreqs.iter().enumerate() {
+            let lower = (freq - f_left) / d_lower;
+            let upper = (f_right - freq) / d_upper;
+            let w = lower.min(upper).max(0.0) * enorm;
+            weights[(m, b)] = w as f32;
+        }
+    }
+    weights
+}
+
+struct CachedFilterbank {
+    window: [f32; WIN_LENGTH],
+    /// Sparse per-mel-filter non-zero bin range: `(lo_bin, weights_for_bins)`
+    mel_sparse: Vec<(usize, Vec<f32>)>,
+}
+
+fn cached_fb() -> &'static CachedFilterbank {
+    static CACHE: OnceLock<CachedFilterbank> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        // Symmetric Hann window matching `np.hanning(WIN_LENGTH)` / `torch.hann_window(400, periodic=False)`.
+        let mut window = [0.0_f32; WIN_LENGTH];
+        let denom = (WIN_LENGTH - 1) as f64;
+        for (i, w) in window.iter_mut().enumerate() {
+            *w = (0.5 - 0.5 * (2.0 * PI * (i as f64) / denom).cos()) as f32;
+        }
+
+        let fb = mel_filterbank(SAMPLE_RATE, N_FFT, N_MELS, 0.0, None);
+        let mut mel_sparse = Vec::with_capacity(N_MELS);
+        for m in 0..N_MELS {
+            let row = fb.row(m);
+            let mut lo = N_BINS;
+            let mut hi = 0;
+            for (b, &v) in row.iter().enumerate() {
+                if v > 0.0 {
+                    lo = lo.min(b);
+                    hi = hi.max(b + 1);
+                }
+            }
+            if lo < hi {
+                mel_sparse.push((lo, row.slice(ndarray::s![lo..hi]).to_vec()));
+            } else {
+                mel_sparse.push((0, Vec::new()));
+            }
+        }
+
+        CachedFilterbank { window, mel_sparse }
+    })
+}
+
+/// NeMo's valid feature sequence length: one frame fewer than the centered STFT frame count.
+#[inline]
+pub fn get_seq_len(num_samples: usize) -> usize {
+    (num_samples + 2 * (N_FFT / 2) - N_FFT) / HOP_LENGTH
+}
+
+/// Compute NeMo-compatible log-mel spectrogram for a mono `f32` signal at 16 kHz.
+///
+/// Returns `(features, seq_len)` where `features` has shape `[80, T_padded]` and
+/// `T_padded` is padded to a multiple of [`PAD_TO`] with columns `seq_len..` zeroed out.
+pub fn log_mel_spectrogram(audio: &[f32]) -> (Array2<f32>, usize) {
+    let seq_len = get_seq_len(audio.len());
+    let pad = N_FFT / 2;
+
+    // Pre-emphasis written directly into the zero-padded centered-STFT buffer.
+    let mut xp = vec![0.0_f32; audio.len() + 2 * pad];
+    if !audio.is_empty() {
+        let y = &mut xp[pad..pad + audio.len()];
+        y[0] = audio[0];
+        for i in 1..audio.len() {
+            y[i] = audio[i] - PREEMPH * audio[i - 1];
+        }
+    }
+
+    let n_frames = 1 + (xp.len() - N_FFT) / HOP_LENGTH;
+    let rem = n_frames % PAD_TO;
+    let t_padded = if rem == 0 {
+        n_frames
+    } else {
+        n_frames + (PAD_TO - rem)
+    };
+
+    let mut feats = Array2::<f32>::zeros((N_MELS, t_padded));
+    let cache = cached_fb();
+
+    let mut planner = RealFftPlanner::<f32>::new();
+    let r2c = planner.plan_fft_forward(N_FFT);
+    let mut fft_in = r2c.make_input_vec();
+    let mut fft_out = r2c.make_output_vec();
+    let mut scratch = r2c.make_scratch_vec();
+    let mut power = [0.0_f32; N_BINS];
+
+    // Only frames `< seq_len` are kept (columns `seq_len..` are zeroed out).
+    let active_frames = n_frames.min(seq_len);
+    for t in 0..active_frames {
+        let start = WINDOW_OFFSET + t * HOP_LENGTH;
+        let frame = &xp[start..start + WIN_LENGTH];
+
+        // Place windowed 400 samples at the start of the 512-sample FFT buffer:
+        // circular shift only affects phase, not power spectrum.
+        for i in 0..WIN_LENGTH {
+            fft_in[i] = frame[i] * cache.window[i];
+        }
+        fft_in[WIN_LENGTH..N_FFT].fill(0.0);
+
+        r2c.process_with_scratch(&mut fft_in, &mut fft_out, &mut scratch)
+            .expect("realfft buffer lengths match plan");
+
+        for (p, c) in power.iter_mut().zip(fft_out.iter()) {
+            *p = c.re * c.re + c.im * c.im;
+        }
+
+        for (m, (lo, weights)) in cache.mel_sparse.iter().enumerate() {
+            let mut acc = 0.0_f32;
+            let p_slice = &power[*lo..*lo + weights.len()];
+            for (&pv, &wv) in p_slice.iter().zip(weights.iter()) {
+                acc += pv * wv;
+            }
+            feats[(m, t)] = (acc + LOG_GUARD).ln();
+        }
+    }
+
+    (feats, seq_len)
+}
