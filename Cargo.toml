@@ -1,6 +1,6 @@
 [package]
 name = "marblenet-vad"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 rust-version = "1.101"
 description = "Voice activity detection in pure Rust with MarbleNet v2.0: finds speech in 16 kHz audio, model bundled (Ukrainian, Russian, English)"
