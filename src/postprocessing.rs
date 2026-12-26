@@ -1,7 +1,11 @@
 //! Turning frame probabilities into speech segments: a Rust port of NeMo's VAD
 //! post-processing (`marblenet/postprocessing.py` from `speech-uk/vad-marblenet`).
 
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
+
+use crate::features::SAMPLE_RATE;
 
 /// Duration in seconds (10 ms) that [`speech_segments`] adds to every segment's length,
 /// reproducing how NeMo writes its RTTM segment table.
@@ -124,6 +128,52 @@ pub struct SpeechSegment {
     pub end: f64,
     /// Segment length, in seconds.
     pub duration: f64,
+}
+
+impl SpeechSegment {
+    /// The samples this segment covers, in audio of `num_samples` samples at
+    /// [`SAMPLE_RATE`]: use it to slice the audio passed to
+    /// [`frame_probs`](crate::MarbleNetVad::frame_probs).
+    ///
+    /// The range is clamped to `0..num_samples`. This matters at the end of the audio:
+    /// [`speech_segments`] adds [`pad_offset`](PostprocessingConfig::pad_offset) and
+    /// [`UNIT_FRAME_LEN`] after the last speech frame, so a segment of speech that runs to
+    /// the end of the recording ends up to about 0.2 s after it, and slicing with the
+    /// unclamped times would panic. Times are rounded to the nearest sample.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use marblenet_vad::{speech_segments, PostprocessingConfig, FRAME_LENGTH_IN_SEC};
+    ///
+    /// // 1 s of audio (50 frames of 20 ms) with speech in the last 0.4 s.
+    /// let audio = vec![0.0_f32; 16_000];
+    /// let mut probs = vec![0.05_f32; 50];
+    /// probs[30..].fill(0.95);
+    ///
+    /// let segments = speech_segments(&probs, FRAME_LENGTH_IN_SEC, &PostprocessingConfig::default());
+    /// assert!(segments[0].end > 1.0); // padded past the end of the audio
+    ///
+    /// let range = segments[0].sample_range(audio.len());
+    /// assert_eq!(range, 6_400..16_000); // 0.6 s - 0.2 s padding, clamped to the end
+    /// let speech = &audio[range];
+    /// # assert_eq!(speech.len(), 9_600);
+    /// ```
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "SAMPLE_RATE is exact in f64; times are clamped to 0 before the cast, and \
+                  `as usize` saturates and maps NaN to 0"
+    )]
+    pub fn sample_range(&self, num_samples: usize) -> Range<usize> {
+        let to_sample = |seconds: f64| {
+            ((seconds.max(0.0) * SAMPLE_RATE as f64).round() as usize).min(num_samples)
+        };
+        let start = to_sample(self.start);
+        start..to_sample(self.end).max(start)
+    }
 }
 
 /// Merge overlapping or touching `[start, end]` segments.
@@ -369,4 +419,55 @@ pub fn speech_segments(
 
 fn round4(v: f64) -> f64 {
     format!("{v:.4}").parse::<f64>().unwrap_or(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn segment(start: f64, end: f64) -> SpeechSegment {
+        SpeechSegment {
+            start,
+            end,
+            duration: end - start,
+        }
+    }
+
+    #[test]
+    fn sample_range_rounds_to_samples() {
+        assert_eq!(segment(0.5, 1.25).sample_range(48_000), 8_000..20_000);
+        // Times rounded to 4 decimals still land on the nearest sample.
+        assert_eq!(segment(0.1234, 0.5678).sample_range(48_000), 1_974..9_085);
+    }
+
+    #[test]
+    fn sample_range_is_clamped_to_the_audio() {
+        // Ends past the audio: clamped.
+        assert_eq!(segment(0.5, 1.21).sample_range(16_000), 8_000..16_000);
+        // Starts past the audio: empty, at the end.
+        assert_eq!(segment(2.0, 2.5).sample_range(16_000), 16_000..16_000);
+        // Negative or NaN times count as 0; the range is never inverted.
+        assert_eq!(segment(-1.0, 0.5).sample_range(16_000), 0..8_000);
+        assert_eq!(segment(f64::NAN, f64::NAN).sample_range(16_000), 0..0);
+        assert_eq!(segment(0.5, 0.25).sample_range(16_000), 8_000..8_000);
+        // No audio.
+        assert_eq!(segment(0.0, 1.0).sample_range(0), 0..0);
+    }
+
+    #[test]
+    fn speech_segments_can_be_sliced_out_of_the_audio() {
+        // Speech up to the last frame: the padded segment ends after the audio.
+        let audio = vec![0.0_f32; 16_000];
+        let mut probs = vec![0.05_f32; 50];
+        probs[30..].fill(0.95);
+        for seg in speech_segments(
+            &probs,
+            crate::FRAME_LENGTH_IN_SEC,
+            &PostprocessingConfig::default(),
+        ) {
+            assert!(seg.end > 1.0, "{seg:?} ends inside the 1 s of audio");
+            let range = seg.sample_range(audio.len());
+            assert_eq!(audio[range].len(), 9_600);
+        }
+    }
 }

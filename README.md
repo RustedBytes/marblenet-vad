@@ -73,6 +73,9 @@ Other entry points:
 - `MarbleNetVad::from_npz_reader(reader)` loads from any `Read + Seek` source.
 - `vad.forward(features.view())` runs the model on precomputed `[80, T]` log-mel features, for example from `log_mel_spectrogram`. These lower-level functions use `ndarray` types; the matching version is re-exported as `marblenet_vad::ndarray`.
 - `binarization` and `filtering` expose the post-processing steps one at a time.
+- `seg.sample_range(audio.len())` gives a segment as a range of samples, clamped to the audio, for example to pass
+  the speech to a recognizer: `&audio[seg.sample_range(audio.len())]`. Padding can put a segment's `end` after the
+  end of the audio, so do not slice with the raw times.
 
 ### Post-processing settings
 

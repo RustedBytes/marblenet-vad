@@ -87,6 +87,9 @@
 //! seconds from the start of the audio passed in; to process a long stream in pieces,
 //! add each piece's start offset yourself.
 //!
+//! To cut the speech out of the audio, use [`SpeechSegment::sample_range`]: padding can put
+//! a segment's end after the end of the audio, and `sample_range` clamps it.
+//!
 //! # Tuning the output
 //!
 //! The defaults ([`PostprocessingConfig::default`]) match the reference Python
