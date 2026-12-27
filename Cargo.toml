@@ -1,6 +1,6 @@
 [package]
 name = "marblenet-vad"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 rust-version = "1.101"
 description = "Voice activity detection in pure Rust with MarbleNet v2.0: finds speech in 16 kHz audio, model bundled (Ukrainian, Russian, English)"
@@ -24,11 +24,22 @@ categories = ["multimedia::audio", "science"]
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 
+[workspace]
+members = [".", "marblenet-vad-jni"]
+
 # Profiles apply only to builds of this repository (the example, tests, benches);
 # Cargo ignores them when this crate is used as a dependency.
 [profile.release]
 # Rust 1.101: remove absolute paths (home directory, username) from build outputs.
 trim-paths = "object"
+
+# Shared libraries for Android (marblenet-vad-jni): smaller and faster than plain release.
+# `panic` stays "unwind": the JNI layer turns Rust panics into Java exceptions.
+[profile.release-jni]
+inherits = "release"
+lto = true
+codegen-units = 1
+strip = true
 
 [package.metadata.docs.rs]
 all-features = true

@@ -109,6 +109,13 @@ cargo run --release --example vad -- audio_16khz.wav
 cargo run --release --example vad -- audio_16khz.wav path/to/model.npz
 ```
 
+## Android and JVM (JNI)
+
+The [`marblenet-vad-jni`](marblenet-vad-jni/) crate in this repository wraps the library
+for Java and Kotlin. Every tagged release on GitHub has prebuilt Android libraries
+(`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) and the Java wrapper class in
+`marblenet-vad-jni-android-<tag>.zip`. See [its README](marblenet-vad-jni/README.md).
+
 ## Testing
 
 ```bash

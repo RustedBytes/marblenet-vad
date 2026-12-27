@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0]
+
+### Added
+
+- `marblenet-vad-jni`: JNI bindings for Android and other JVMs, with a Java wrapper class
+  (`com.rustedbytes.marblenetvad.MarbleNetVad`). Its `bundled-model` feature (default)
+  embeds the reference weights.
+- Release workflow: on every pushed tag, builds `libmarblenet_vad_jni.so` for the four
+  Android ABIs and attaches `marblenet-vad-jni-android-<tag>.zip` to the GitHub release.
+
 ## [2.1.0]
 
 ### Added
@@ -144,6 +154,7 @@ on the reference model).
 
 Initial release.
 
+[2.2.0]: https://github.com/RustedBytes/marblenet-vad/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/RustedBytes/marblenet-vad/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/RustedBytes/marblenet-vad/compare/v1.0.1...v2.0.0
 [1.0.1]: https://github.com/RustedBytes/marblenet-vad/compare/v1.0.0...v1.0.1

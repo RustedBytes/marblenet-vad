@@ -1,0 +1,92 @@
+name: Release
+
+# Runs when a tag is pushed (e.g. `git tag v2.1.0 && git push origin v2.1.0`), builds the
+# JNI shared library for Android and attaches it to the GitHub release for that tag.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and upload assets for"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # Lowest Android API level the library supports.
+  ANDROID_API: "21"
+
+jobs:
+  android:
+    name: Android shared libraries
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build for every Android ABI
+        run: |
+          set -euo pipefail
+          NDK="${ANDROID_NDK_LATEST_HOME:?Android NDK not found on the runner}"
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "Using NDK: $NDK"
+          # 16 KB pages are required for apps targeting Android 15+ on 64-bit devices.
+          export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$BIN/aarch64-linux-android${ANDROID_API}-clang"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$BIN/armv7a-linux-androideabi${ANDROID_API}-clang"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$BIN/x86_64-linux-android${ANDROID_API}-clang"
+          export CARGO_TARGET_I686_LINUX_ANDROID_LINKER="$BIN/i686-linux-android${ANDROID_API}-clang"
+
+          # Android ABI name -> Rust target triple
+          declare -A ABIS=(
+            [arm64-v8a]=aarch64-linux-android
+            [armeabi-v7a]=armv7-linux-androideabi
+            [x86_64]=x86_64-linux-android
+            [x86]=i686-linux-android
+          )
+          for abi in "${!ABIS[@]}"; do
+            triple="${ABIS[$abi]}"
+            cargo build -p marblenet-vad-jni --locked --profile release-jni --target "$triple"
+            mkdir -p "dist/jniLibs/$abi"
+            cp "target/$triple/release-jni/libmarblenet_vad_jni.so" "dist/jniLibs/$abi/"
+            # Fail early if the JNI entry points are missing from the export table.
+            "$BIN/llvm-nm" -D --defined-only "dist/jniLibs/$abi/libmarblenet_vad_jni.so" \
+              | grep -q Java_com_rustedbytes_marblenetvad_MarbleNetVad_nativeFrameProbs
+          done
+          ls -lR dist/jniLibs
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          NAME="marblenet-vad-jni-android-${TAG}"
+          mkdir -p "dist/java" "dist/licenses"
+          cp -r marblenet-vad-jni/java/. dist/java/
+          cp marblenet-vad-jni/README.md dist/README.md
+          cp LICENSE-MIT LICENSE-APACHE models/LICENSE-NVIDIA-OPEN-MODEL.txt models/NOTICE dist/licenses/
+          mv dist "$NAME"
+          zip -r -9 "$NAME.zip" "$NAME"
+          sha256sum "$NAME.zip" > "$NAME.zip.sha256"
+          echo "ASSET=$NAME.zip" >> "$GITHUB_ENV"
+
+      - name: Upload to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+          fi
+          gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber

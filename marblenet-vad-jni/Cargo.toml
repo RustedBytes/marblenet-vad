@@ -1,0 +1,27 @@
+[package]
+name = "marblenet-vad-jni"
+version = "2.2.0"
+edition = "2021"
+rust-version = "1.101"
+description = "JNI bindings (Android, JVM) for marblenet-vad: voice activity detection with MarbleNet v2.0"
+license = "(MIT OR Apache-2.0) AND LicenseRef-NVIDIA-Open-Model-License"
+repository = "https://github.com/RustedBytes/marblenet-vad"
+# Distributed as prebuilt shared libraries (GitHub release assets), not on crates.io.
+publish = false
+
+[lib]
+# libmarblenet_vad_jni.so, loaded from Java with System.loadLibrary("marblenet_vad_jni").
+crate-type = ["cdylib"]
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+[features]
+default = ["bundled-model"]
+# Embeds the reference weights (~373 KB) and enables MarbleNetVad.bundled() on the Java
+# side. Without it, load weights with MarbleNetVad.fromNpzBytes / fromNpzFile.
+bundled-model = ["marblenet-vad/bundled-model"]
+
+[dependencies]
+marblenet-vad = { path = "..", version = "2.2.0", default-features = false }
+jni = "0.22.5"
